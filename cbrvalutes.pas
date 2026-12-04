@@ -129,9 +129,62 @@ const
   SNoValutes = 'CBR valutes: response has no known valutes';
   SRateUnavailable = 'CBR valutes: no rate for %s';
 
-function StrToValuteCurrency(const aValute: String): TValuteCurrency;
+// Байты предполагаются UTF-8, как и литералы этого юнита, поэтому здесь обычный String,
+// но без перекодировок по пути: иначе FPC молча конвертирует их в системную кодовую
+// страницу. Селектор case не должен быть RawByteString — тогда сравнение с литералами
+// идёт не побайтово.
+
+{ То же имя строчными буквами: латиница и кириллица. AnsiLowerCase не годится: на
+  Windows он идёт через системную кодовую страницу и портит UTF-8-байты, из-за чего
+  кириллические названия не распознавались вовсе. }
+function FoldValuteName(const aValue: String): String;
+var
+  i, aCode: Integer;
 begin
-  case AnsiLowerCase(aValute) of
+  Result:=aValue;
+  i:=1;
+  while i<=Length(Result) do
+  begin
+    case Ord(Result[i]) of
+      Ord('A')..Ord('Z'):
+        Result[i]:=Chr(Ord(Result[i])+32);
+      $D0, $D1:    // ведущий байт двухбайтовых последовательностей U+0400..U+07FF
+        if i<Length(Result) then
+        begin
+          aCode:=((Ord(Result[i]) and $1F) shl 6) or (Ord(Result[i+1]) and $3F);
+          case aCode of
+            $0410..$042F: Inc(aCode, $20);    // А..Я
+            $0400..$040F: Inc(aCode, $50);    // Ѐ..Џ, включая Ё
+          else
+            aCode:=0;                          // оставь как есть
+          end;
+          if aCode>0 then
+          begin
+            Result[i]:=Chr($C0 or (aCode shr 6));
+            Result[i+1]:=Chr($80 or (aCode and $3F));
+          end;
+          Inc(i);
+        end;
+    end;
+    Inc(i);
+  end;
+end;
+
+{ Строка в системной кодовой странице, перекодированная в UTF-8. }
+function FromSystemCodePage(const aValue: String): String;
+var
+  S: RawByteString;
+begin
+  S:=aValue;
+  SetCodePage(S, DefaultSystemCodePage, False);    // пометить, в какой кодировке байты
+  SetCodePage(S, CP_UTF8, True);                   // перекодировать
+  SetCodePage(S, CP_ACP, False);                   // вернуть в обычный String без обратной перекодировки
+  Result:=S;
+end;
+
+function MatchValute(const aName: String): TValuteCurrency;
+begin
+  case aName of
     'rub', 'руб', 'р', '₽', 'rubles', 'ruble', 'рублей', 'рубль', 'рубля', 'рубли': Result:=vcRUB;
     'usd', 'долларов', '$', 'dollars', 'dollar', 'доллар':                          Result:=vcUSD;
     'eur', 'euro', 'евро', '€':                                                     Result:=vcEUR;
@@ -148,6 +201,14 @@ begin
   else
     Result:=vcUnknown;
   end;
+end;
+
+function StrToValuteCurrency(const aValute: String): TValuteCurrency;
+begin
+  Result:=MatchValute(FoldValuteName(aValute));
+  // Строка может прийти в системной кодовой странице, а не в UTF-8 (например, из Win32).
+  if (Result=vcUnknown) and (DefaultSystemCodePage<>0) and (DefaultSystemCodePage<>CP_UTF8) then
+    Result:=MatchValute(FoldValuteName(FromSystemCodePage(aValute)));
 end;
 
 function ValuteName(AValue: TValuteCurrency): String;

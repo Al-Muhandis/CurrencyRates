@@ -5,7 +5,7 @@ unit cbrvalutes;
 interface
 
 uses
-  Classes, SysUtils, fgl
+  Classes, SysUtils, fgl, currencyratesbase
   ;
 
 type
@@ -40,12 +40,16 @@ type
 
   TValuteList = class
   private
+    FLock: TRTLCriticalSection;
     FValuteItems: TValuteItemList;
     function GetRUB: TValuteItem;
     function GetValutes(Index: TValuteCurrency): TValuteItem;
   public
     constructor Create;
     destructor Destroy; override;
+    // Секция данных о курсах: под ней обновляются и читаются значения.
+    procedure Lock;
+    procedure Unlock;
     property Valutes[Index: TValuteCurrency]: TValuteItem read GetValutes; default;
     property RUB: TValuteItem read GetRUB;
   published
@@ -73,13 +77,29 @@ type
     FTimeStamp: String;
     FValute: TValuteList;
     FLastUpdate: TDateTime;
+    FLoader: TResponseLoader;
+    FClock: TClock;
+    FUpdateLock: TRTLCriticalSection;
+    function CurrentTime: TDateTime;
+    function Fetch(const AURL: String; AHeaders: TStrings): String;
+    function GetLastUpdate: TDateTime;
+    procedure LoadData;
   public
     constructor Create;
     destructor Destroy; override;
     function IsRelevant: Boolean;
+    { Обновляет данные, если кэш устарел. Сбой загрузки — ECurrencyRateLoadError,
+      прежние данные остаются на месте. }
     procedure CheckRelevance;
     procedure UpdateData;
+    { Стоимость 1 единицы InCurrency в OutCurrency. Данных нет — ECurrencyRateUnavailable;
+      кэш сама не обновляет. }
     function CalcRate(InCurrency, OutCurrency: TValuteCurrency): Double;
+    // Точки внедрения; nil — HTTPResponseLoader и Now.
+    property Loader: TResponseLoader read FLoader write FLoader;
+    property Clock: TClock read FClock write FClock;
+    // Момент последнего успешного обновления; 0 — данных ещё нет.
+    property LastUpdate: TDateTime read GetLastUpdate;
   published
     property Date: String read FDate write FDate;
     property PreviousDate: String read FPreviousDate write FPreviousDate;
@@ -90,6 +110,7 @@ type
 
 var
   _CBRDailyValutes: TDailyValutes;
+  // Устарела: экземпляры синхронизируются собственными секциями, оставлена для совместимости.
   CriticalSectionCBR: TRTLCriticalSection;
 
 function StrToValuteCurrency(const aValute: String): TValuteCurrency;
@@ -97,8 +118,16 @@ function StrToValuteCurrency(const aValute: String): TValuteCurrency;
 implementation
 
 uses
-  DateUtils, fphttpclient, fpjsonrtti, jsonparser, jsonscanner
+  DateUtils, fpjson, jsonparser, jsonscanner, typinfo
   ;
+
+const
+  CBR_ENDPOINT='https://www.cbr-xml-daily.ru/daily_json.js';
+  CBR_TTL = 1/6;  // Меньше 4 часов
+  SLoadFailed = 'CBR valutes: load failed: ';
+  SBadResponse = 'CBR valutes: response is not a JSON object with Valute data';
+  SNoValutes = 'CBR valutes: response has no known valutes';
+  SRateUnavailable = 'CBR valutes: no rate for %s';
 
 function StrToValuteCurrency(const aValute: String): TValuteCurrency;
 begin
@@ -121,6 +150,124 @@ begin
   end;
 end;
 
+function ValuteName(AValue: TValuteCurrency): String;
+begin
+  Result:=Copy(GetEnumName(TypeInfo(TValuteCurrency), Ord(AValue)), 3, MaxInt);
+end;
+
+function HasRate(AItem: TValuteItem): Boolean;
+begin
+  Result:=(AItem.Nominal>0) and (AItem.Value>0);
+end;
+
+function JSONText(AObject: TJSONObject; const AName: String): String;
+var
+  JF: TJSONData;
+begin
+  JF:=AObject.FindPath(AName);
+  if JF is TJSONString then
+    Result:=JF.AsString
+  else
+    Result:=EmptyStr;
+end;
+
+function JSONInt(AObject: TJSONObject; const AName: String): Int64;
+var
+  JF: TJSONData;
+begin
+  Result:=0;
+  JF:=AObject.FindPath(AName);
+  if (JF is TJSONNumber) or (JF is TJSONString) then
+    try
+      Result:=JF.AsInt64;
+    except
+      Result:=0;    // не число — как отсутствие поля
+    end;
+end;
+
+function JSONFloat(AObject: TJSONObject; const AName: String): Double;
+var
+  JF: TJSONData;
+begin
+  Result:=0;
+  JF:=AObject.FindPath(AName);
+  if (JF is TJSONNumber) or (JF is TJSONString) then
+    try
+      Result:=JF.AsFloat;
+    except
+      Result:=0;    // не число — как отсутствие поля
+    end;
+end;
+
+procedure CopyValute(Dst, Src: TValuteItem);
+begin
+  Dst.FID:=Src.FID;
+  Dst.FNumCode:=Src.FNumCode;
+  Dst.FCharCode:=Src.FCharCode;
+  Dst.FNominal:=Src.FNominal;
+  Dst.FName:=Src.FName;
+  Dst.FValue:=Src.FValue;
+  Dst.FPrevious:=Src.FPrevious;
+end;
+
+{ Разбирает ответ daily_json.js. Значения известных валют складывает в aItems по
+  Ord(TValuteCurrency), nil — валюты нет в ответе. Непригодный ответ — ECurrencyRateLoadError. }
+procedure ParseCBRResponse(const aJSON: String; aItems: TValuteItemList;
+  var aDate, aPreviousDate, aPreviousURL, aTimestamp: String);
+var
+  J, JValutes, JItem: TJSONData;
+  aCode: String;
+  aCur: TValuteCurrency;
+  aItem: TValuteItem;
+  i, aParsed: Integer;
+begin
+  try
+    J:=GetJSON(aJSON);
+  except
+    J:=nil;        // битое тело — сбой источника, а не программы
+  end;
+  if not (J is TJSONObject) then
+  begin
+    J.Free;
+    raise ECurrencyRateLoadError.Create(SBadResponse);
+  end;
+  try
+    JValutes:=TJSONObject(J).FindPath('Valute');
+    if not (JValutes is TJSONObject) then
+      raise ECurrencyRateLoadError.Create(SBadResponse);
+    aDate:=JSONText(TJSONObject(J), 'Date');
+    aPreviousDate:=JSONText(TJSONObject(J), 'PreviousDate');
+    aPreviousURL:=JSONText(TJSONObject(J), 'PreviousURL');
+    aTimestamp:=JSONText(TJSONObject(J), 'Timestamp');
+    aParsed:=0;
+    for i:=0 to TJSONObject(JValutes).Count-1 do
+    begin
+      aCode:=TJSONObject(JValutes).Names[i];
+      aCur:=StrToValuteCurrency(aCode);
+      if aCur in [vcUnknown, vcRUB] then
+        Continue;    // рубль — базовая валюта, его элемент создаёт TValuteList
+      JItem:=TJSONObject(JValutes).Items[i];
+      if not (JItem is TJSONObject) then
+        Continue;
+      aItem:=TValuteItem.Create;
+      aItem.CharCode:=aCode;
+      aItem.ID:=JSONText(TJSONObject(JItem), 'ID');
+      aItem.NumCode:=JSONInt(TJSONObject(JItem), 'NumCode');    // строка с ведущими нулями
+      aItem.Name:=JSONText(TJSONObject(JItem), 'Name');
+      aItem.Nominal:=JSONInt(TJSONObject(JItem), 'Nominal');
+      aItem.Value:=JSONFloat(TJSONObject(JItem), 'Value');
+      aItem.Previous:=JSONFloat(TJSONObject(JItem), 'Previous');
+      aItems[Ord(aCur)].Free;    // Put не освобождает прежний объект
+      aItems[Ord(aCur)]:=aItem;
+      Inc(aParsed);
+    end;
+    if aParsed=0 then
+      raise ECurrencyRateLoadError.Create(SNoValutes);
+  finally
+    J.Free;
+  end;
+end;
+
 { TValuteList }
 
 function TValuteList.GetValutes(Index: TValuteCurrency): TValuteItem;
@@ -130,32 +277,43 @@ begin
   if Index=vcRUB then
     Exit(GetRUB);
   aIndex:=Ord(Index);
-  if not Assigned(FValuteItems[aIndex]) then
-    FValuteItems[aIndex]:=TValuteItem.Create;
-  Result:=FValuteItems[aIndex];
+  Lock;
+  try
+    if not Assigned(FValuteItems[aIndex]) then
+      FValuteItems[aIndex]:=TValuteItem.Create;
+    Result:=FValuteItems[aIndex];
+  finally
+    Unlock;
+  end;
 end;
 
 function TValuteList.GetRUB: TValuteItem;
 begin
-  if not Assigned(FValuteItems[Ord(vcRUB)]) then
-  begin
-    FValuteItems[Ord(vcRUB)]:=TValuteItem.Create;
-    with FValuteItems[Ord(vcRUB)] do
+  Lock;
+  try
+    if not Assigned(FValuteItems[Ord(vcRUB)]) then
     begin
-      ID:='R00000';    // Какой правильный ID для рубля?
-      NumCode:=643;
-      CharCode:='RUB';
-      Nominal:=1;
-      Name:='Российский рубль';
-      Value:=1;
-      Previous:=1;
+      FValuteItems[Ord(vcRUB)]:=TValuteItem.Create;
+      with FValuteItems[Ord(vcRUB)] do
+      begin
+        ID:='R00000';    // Какой правильный ID для рубля?
+        NumCode:=643;
+        CharCode:='RUB';
+        Nominal:=1;
+        Name:='Российский рубль';
+        Value:=1;
+        Previous:=1;
+      end;
     end;
+    Result:=FValuteItems[Ord(vcRUB)];
+  finally
+    Unlock;
   end;
-  Result:=FValuteItems[Ord(vcRUB)];
 end;
 
 constructor TValuteList.Create;
 begin
+  InitCriticalSection(FLock);
   FValuteItems:=TValuteItemList.Create(True);
   FValuteItems.Count:=ord(High(TValuteCurrency)) + 1;
 end;
@@ -163,62 +321,147 @@ end;
 destructor TValuteList.Destroy;
 begin
   FValuteItems.Free;
+  DoneCriticalSection(FLock);
   inherited Destroy;
+end;
+
+procedure TValuteList.Lock;
+begin
+  EnterCriticalSection(FLock);
+end;
+
+procedure TValuteList.Unlock;
+begin
+  LeaveCriticalSection(FLock);
 end;
 
 { TDailyValutes }
 
 constructor TDailyValutes.Create;
 begin
+  InitCriticalSection(FUpdateLock);
   FValute:=TValuteList.Create;
-  FLastUpdate:=Now-2;
-  InitCriticalSection(CriticalSectionCBR);
 end;
 
 destructor TDailyValutes.Destroy;
 begin
-  DoneCriticalSection(CriticalSectionCBR);
   FValute.Free;
+  DoneCriticalSection(FUpdateLock);
   inherited Destroy;
+end;
+
+function TDailyValutes.Fetch(const AURL: String; AHeaders: TStrings): String;
+begin
+  if Assigned(FLoader) then
+    Result:=FLoader(AURL, AHeaders)
+  else
+    Result:=HTTPResponseLoader(AURL, AHeaders);
+end;
+
+function TDailyValutes.CurrentTime: TDateTime;
+begin
+  if Assigned(FClock) then
+    Result:=FClock()
+  else
+    Result:=Now;
+end;
+
+function TDailyValutes.GetLastUpdate: TDateTime;
+begin
+  FValute.Lock;
+  try
+    Result:=FLastUpdate;
+  finally
+    FValute.Unlock;
+  end;
 end;
 
 function TDailyValutes.IsRelevant: Boolean;
 begin
-  Result:=Now-FLastUpdate<1/6;  // Меньше 4 часов
+  FValute.Lock;
+  try
+    Result:=CurrentTime-FLastUpdate<CBR_TTL;  // Меньше 4 часов
+  finally
+    FValute.Unlock;
+  end;
 end;
 
 procedure TDailyValutes.CheckRelevance;
 begin
-  if not IsRelevant then
-    UpdateData;
+  if IsRelevant then
+    Exit;
+  // Одна загрузка в один момент; пока ждали, другой поток мог уже обновить.
+  EnterCriticalSection(FUpdateLock);
+  try
+    if not IsRelevant then
+      LoadData;
+  finally
+    LeaveCriticalSection(FUpdateLock);
+  end;
 end;
 
 procedure TDailyValutes.UpdateData;
+begin
+  EnterCriticalSection(FUpdateLock);
+  try
+    LoadData;
+  finally
+    LeaveCriticalSection(FUpdateLock);
+  end;
+end;
+
+{ Загружает и разбирает ответ, затем под секцией заменяет значения: пока замена не
+  произошла, читаются прежние данные. Сбой — ECurrencyRateLoadError, кэш не тронут. }
+procedure TDailyValutes.LoadData;
 var
-  DeStreamer: TJSONDeStreamer;
-  aJSON: String;
-const
-  CBR_ENDPOINT='https://www.cbr-xml-daily.ru/daily_json.js';
+  aJSON, aDate, aPreviousDate, aPreviousURL, aTimestamp: String;
+  aItems: TValuteItemList;
+  aItem, aBlank: TValuteItem;
+  aCur: TValuteCurrency;
+  aNow: TDateTime;
 begin
   try
-    aJSON:=TFPHTTPClient.SimpleGet(CBR_ENDPOINT);
+    aJSON:=Fetch(CBR_ENDPOINT, nil);
   except
-    aJSON:=EmptyStr;        // to-do
+    on E: ECurrencyRateError do
+      raise;
+    on E: Exception do
+      raise ECurrencyRateLoadError.Create(SLoadFailed+E.ClassName+': '+E.Message);
   end;
-  if aJSON=EmptyStr then
-    Exit;
-  DeStreamer := TJSONDeStreamer.Create(nil);
-  EnterCriticalSection(CriticalSectionCBR);
+  aItems:=TValuteItemList.Create(True);
+  aItems.Count:=ord(High(TValuteCurrency)) + 1;
+  aBlank:=TValuteItem.Create;
   try
     try
-      DeStreamer.JSONToObject(aJSON, self);
-      FLastUpdate:=Now;
+      ParseCBRResponse(aJSON, aItems, aDate, aPreviousDate, aPreviousURL, aTimestamp);
     except
-      // to-do
+      on E: ECurrencyRateError do
+        raise;
+      on E: Exception do
+        raise ECurrencyRateLoadError.Create(SLoadFailed+E.Message);
     end;
-  finally 
-    LeaveCriticalSection(CriticalSectionCBR);
-    DeStreamer.Destroy;
+    aNow:=CurrentTime;
+    FValute.Lock;
+    try
+      for aCur:=Succ(vcRUB) to High(TValuteCurrency) do
+      begin
+        aItem:=aItems[Ord(aCur)];
+        if Assigned(aItem) then
+          CopyValute(FValute.Valutes[aCur], aItem)
+        else
+          CopyValute(FValute.Valutes[aCur], aBlank);    // валюты нет в ответе
+      end;
+      FDate:=aDate;
+      FPreviousDate:=aPreviousDate;
+      FPreviousURL:=aPreviousURL;
+      FTimeStamp:=aTimestamp;
+      FLastUpdate:=aNow;
+    finally
+      FValute.Unlock;
+    end;
+  finally
+    aBlank.Free;
+    aItems.Free;
   end;
 end;
 
@@ -227,17 +470,30 @@ var
   aValIn, aValOut: TValuteItem;
   aRubleValue: Double;
 begin
-  aValOut:=Valute.Valutes[OutCurrency];
-  aValIn :=Valute.Valutes[InCurrency];
-  aRubleValue:=aValIn.Value/aValIn.Nominal;
-  Result:=aRubleValue/aValOut.Value*aValOut.Nominal;
+  // Под секцией убедиться, что обе валюты загружены: иначе было деление 0/0 —
+  // NaN либо EInvalidOp, в зависимости от платформы.
+  FValute.Lock;
+  try
+    if (InCurrency=vcUnknown) or not HasRate(FValute.Valutes[InCurrency]) then
+      raise ECurrencyRateUnavailable.CreateFmt(SRateUnavailable, [ValuteName(InCurrency)]);
+    if (OutCurrency=vcUnknown) or not HasRate(FValute.Valutes[OutCurrency]) then
+      raise ECurrencyRateUnavailable.CreateFmt(SRateUnavailable, [ValuteName(OutCurrency)]);
+    aValIn:=FValute.Valutes[InCurrency];
+    aValOut:=FValute.Valutes[OutCurrency];
+    aRubleValue:=aValIn.Value/aValIn.Nominal;
+    Result:=aRubleValue/aValOut.Value*aValOut.Nominal;
+  finally
+    FValute.Unlock;
+  end;
 end;
 
 initialization
+  InitCriticalSection(CriticalSectionCBR);
   _CBRDailyValutes:=TDailyValutes.Create;
 
 finalization
   _CBRDailyValutes.Free;
+  DoneCriticalSection(CriticalSectionCBR);
 
 end.
 

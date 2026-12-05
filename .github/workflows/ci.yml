@@ -73,9 +73,11 @@ jobs:
 
       - name: Build package, tests and example
         run: |
+          lazbuild --add-package-link currencyrates_rt.lpk
           lazbuild currencyrates_rt.lpk
           lazbuild tests/CurrencyRatesTests.lpi
           lazbuild example/CryptoCompareExample.lpi
+          lazbuild example/console/currencyrates_demo.lpi
 
       - name: Run tests
         shell: bash

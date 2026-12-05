@@ -21,8 +21,7 @@ released versions before 1.0.0 (no tags since 2021).
 - `TCryptoCompare.JSONReply` — the parsed raw response of the last refresh;
   valid until the next refresh.
 - A runtime package `currencyrates_rt.lpk` (FCL-only) for one-entry
-  `RequiredPackages` consumption and the Online Package Manager, with OPM
-  release automation.
+  `RequiredPackages` consumption.
 - A deterministic FPCUnit suite (`tests/`) with fixture responses, thread
   stress tests and live-endpoint tests gated by `CURRENCYRATES_LIVE=1`; CI
   builds the package, tests and examples on Linux and Windows and runs the

@@ -27,9 +27,6 @@ The library needs only the FCL — no LCL and no LazUtils.
 
 ## Installation
 
-- **Online Package Manager** (recommended): install *CurrencyRates* from the
-  Lazarus OPM; the `currencyrates_rt` package lands in your project with one
-  `RequiredPackages` entry.
 - **From source**: open `currencyrates_rt.lpk` in the Lazarus IDE, choose
   *Use this package* (or add `currencyrates_rt` to the project's required
   packages). For command-line builds register it once:

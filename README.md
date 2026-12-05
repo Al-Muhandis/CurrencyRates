@@ -67,8 +67,11 @@ identical codes return 1 without touching the network.
 
 - `CheckRelevance` refreshes the data only when the cache is stale; CBR is
   cached for **4 hours**, CryptoCompare for **30 minutes**.
-- `CalcRate` and `CryptoCompare[...]` never refresh the cache themselves —
-  call `CheckRelevance` (or `UpdateData` for a forced refresh).
+- `CalcRate` never refreshes the cache itself. `CryptoCompare[...]` and
+  `JSONReply` refresh a stale cache first (they call `CheckRelevance`): a
+  lookup can hit the network, needs the API key to be set, and raises
+  `ECurrencyRateLoadError` when the source fails. `UpdateData` forces a
+  refresh.
 - A failed refresh raises `ECurrencyRateLoadError` and leaves the previous
   data and `LastUpdate` intact; the next `CheckRelevance` tries again.
 - `LastUpdate` (0 = no data yet) tells when the current data was fetched; the

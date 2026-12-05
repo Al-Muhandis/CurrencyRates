@@ -46,11 +46,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
+      # Debian splits the FCL into versioned fp-units-* packages:
+      # opensslsockets (linked by currencyratesbase) lives in fp-units-net,
+      # the fpcunit runner and fphttpclient are in fp-units-fcl, which the
+      # lazarus package already pulls in. libgtk2.0-dev provides the linker
+      # symlinks (libgtk-x11-2.0.so and friends) the LCL example links
+      # against; the runtime libs alone are not enough.
       - name: Install Lazarus (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends lazarus
+          sudo apt-get install -y --no-install-recommends lazarus fp-units-net libgtk2.0-dev
 
       - name: Cache Lazarus installer (Windows)
         if: runner.os == 'Windows'
@@ -106,7 +112,7 @@ jobs:
       - name: Install Lazarus
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends lazarus
+          sudo apt-get install -y --no-install-recommends lazarus fp-units-net
 
       - name: Fetch OpenSSL 1.1
         run: |

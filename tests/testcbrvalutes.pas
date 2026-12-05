@@ -544,7 +544,12 @@ begin
     {$PUSH}{$WARN 4105 OFF}
     S := W;
     {$POP}
-    AssertEquals('somoni in system code page', Ord(vcTJS), Ord(StrToValuteCurrency(S)));
+    if Pos('?', S) > 0 then
+      // Страница без кириллицы (CP1252 на западных Windows, в том числе CI):
+      // символы заменены на '?', проверять нечего.
+      AssertTrue('not applicable: system code page cannot hold Cyrillic', True)
+    else
+      AssertEquals('somoni in system code page', Ord(vcTJS), Ord(StrToValuteCurrency(S)));
   end;
 end;
 

@@ -1,0 +1,33 @@
+{
+  "PackageData0" : {
+    "Name" : "CurrencyRates",
+    "DisplayName" : "CurrencyRates",
+    "Category" : "Networking",
+    "CommunityDescription" : "Currency rates wrappers for Free Pascal: Central Bank of Russia daily valutes via cbr-xml-daily.ru and crypto coins via CryptoCompare.com pricemulti, with a typed error contract (ECurrencyRateError), injectable loader and clock, thread-safe instances and an in-memory cache.",
+    "ExternalDependecies" : "",
+    "OrphanedPackage" : 0,
+    "RepositoryFileName" : "CurrencyRates.zip",
+    "RepositoryFileSize" : 13393,
+    "RepositoryFileHash" : "41b65624d992f085e4b4d9b02db4be55",
+    "RepositoryDate" : 46361.657076899064,
+    "PackageBaseDir" : "CurrencyRates/",
+    "HomePageURL" : "https://github.com/Al-Muhandis/CurrencyRates/",
+    "DownloadURL" : "https://raw.githubusercontent.com/Al-Muhandis/CurrencyRates/main/update_CurrencyRates.json",
+    "SVNURL" : ""
+  },
+  "PackageFiles0" : [
+    {
+      "Name" : "currencyrates_rt.lpk",
+      "Description" : "Currency rates wrappers for Free Pascal: Central Bank of Russia daily valutes via cbr-xml-daily.ru and crypto coins via CryptoCompare.com pricemulti, with a typed error contract (ECurrencyRateError), injectable loader and clock, thread-safe instances and an in-memory cache.",
+      "Author" : "Renat Suleymanov (al-muhandis)",
+      "License" : "MIT",
+      "RelativeFilePath" : "",
+      "VersionAsString" : "1.0.0.0",
+      "PackageType" : 3,
+      "DependenciesAsString" : "FCL",
+      "LazCompatibility" : "2.0.0, 2.2.0, 2.2.4, 3.0.0, 3.4.0, 3.6.0, 4.0.0, Trunk",
+      "FPCCompatibility" : "3.0.0, 3.2.0, 3.2.2, 3.2.4, 3.3",
+      "SupportedWidgetSet" : "cocoa, gtk2, gtk3, qt5, qt6, win32/win64"
+    }
+  ]
+}

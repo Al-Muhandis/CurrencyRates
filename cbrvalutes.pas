@@ -272,7 +272,9 @@ begin
 end;
 
 { Разбирает ответ daily_json.js. Значения известных валют складывает в aItems по
-  Ord(TValuteCurrency), nil — валюты нет в ответе. Непригодный ответ — ECurrencyRateLoadError. }
+  Ord(TValuteCurrency), nil — валюты нет в ответе. Запись без положительных Nominal
+  и Value считается отсутствующей: нули в кэш не попадают. Непригодный ответ —
+  ECurrencyRateLoadError. }
 procedure ParseCBRResponse(const aJSON: String; aItems: TValuteItemList;
   var aDate, aPreviousDate, aPreviousURL, aTimestamp: String);
 var
@@ -318,9 +320,14 @@ begin
       aItem.Nominal:=JSONInt(TJSONObject(JItem), 'Nominal');
       aItem.Value:=JSONFloat(TJSONObject(JItem), 'Value');
       aItem.Previous:=JSONFloat(TJSONObject(JItem), 'Previous');
-      aItems[Ord(aCur)].Free;    // Put не освобождает прежний объект
-      aItems[Ord(aCur)]:=aItem;
-      Inc(aParsed);
+      if HasRate(aItem) then
+      begin
+        aItems[Ord(aCur)].Free;    // Put не освобождает прежний объект
+        aItems[Ord(aCur)]:=aItem;
+        Inc(aParsed);
+      end
+      else
+        aItem.Free;    // запись без курса — как отсутствующая: нули в кэш не пишем
     end;
     if aParsed=0 then
       raise ECurrencyRateLoadError.Create(SNoValutes);

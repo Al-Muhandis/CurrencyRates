@@ -91,6 +91,9 @@ type
     procedure TestHTMLBody;
     procedure TestEmptyBody;
     procedure TestArrayInsteadOfObject;
+    procedure TestEmptyJSONObjectRejected;
+    procedure TestBodyWithoutPricesRejected;
+    procedure TestErrWithoutMessageRejected;
     procedure TestJSONReplySurvivesBadBodies;
     procedure TestLoaderFailureMessageKeepsCause;
     procedure TestLoaderTypedErrorPassesThrough;
@@ -398,6 +401,25 @@ end;
 procedure TCCErrorTestCase.TestArrayInsteadOfObject;
 begin
   CheckBadBodyKeepsCache('[]');
+end;
+
+procedure TCCErrorTestCase.TestEmptyJSONObjectRejected;
+begin
+  // {} — синтаксически валидный JSON без единого курса: не должен зачесться
+  // успехом и заменить кэш на полчаса пустотой.
+  CheckBadBodyKeepsCache('{}');
+end;
+
+procedure TCCErrorTestCase.TestBodyWithoutPricesRejected;
+begin
+  // Монета есть, числового курса нет.
+  CheckBadBodyKeepsCache('{"BTC":{}}');
+end;
+
+procedure TCCErrorTestCase.TestErrWithoutMessageRejected;
+begin
+  // Err без message: ошибки источника в ответе нет, но и цен нет.
+  CheckBadBodyKeepsCache('{"Data":{},"Err":{}}');
 end;
 
 procedure TCCErrorTestCase.TestJSONReplySurvivesBadBodies;

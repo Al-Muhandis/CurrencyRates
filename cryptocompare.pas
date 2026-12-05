@@ -38,9 +38,11 @@ type
     procedure UpdateData;
     property APIKey: String read FAPIKey write FAPIKey;
     { Стоимость 1 единицы aCodeIn в aCodeOut. Данных нет — ECurrencyRateUnavailable;
-      кэш сама не обновляет. }
+      устаревший кэш сначала обновляется: обращение может сходить в сеть (нужен ключ)
+      и выбросить ECurrencyRateLoadError. }
     property CryptoCompare[aCodeIn: String; aCodeOut: String]: Double read GetCryptoCompare;
-    { Ответ API; действует до следующего обновления. }
+    { Ответ API; действует до следующего обновления. Устаревший кэш обновляется,
+      как у CryptoCompare[...] — обращение тоже может сходить в сеть. }
     property JSONReply: TJSONObject read GetJSONReply;
     // Точки внедрения; nil — HTTPResponseLoader и Now.
     property Loader: TResponseLoader read FLoader write FLoader;
@@ -66,6 +68,7 @@ const
   SLoadFailed = 'CryptoCompare: load failed: ';
   SBadResponse = 'CryptoCompare: response is not a JSON object';
   SAPIError = 'CryptoCompare API: %s';
+  SNoPrices = 'CryptoCompare: response has no price data';
   SRateUnavailable = 'CryptoCompare: no rate for %s/%s';
 
 { TCryptoCompare }
@@ -110,6 +113,24 @@ begin
   end;
 end;
 
+// Проверяет, что в ответе есть хотя бы одна монета с хотя бы одним числовым
+// курсом: пустой или безценный объект иначе на полчаса заменил бы хорошие данные.
+function HasPriceData(J: TJSONObject): Boolean;
+var
+  i, k: Integer;
+  JC: TJSONData;
+begin
+  Result:=False;
+  for i:=0 to J.Count-1 do
+  begin
+    JC:=J.Items[i];
+    if JC is TJSONObject then
+      for k:=0 to TJSONObject(JC).Count-1 do
+        if TJSONObject(JC).Items[k] is TJSONNumber then
+          Exit(True);
+  end;
+end;
+
 // Разбирает ответ pricemulti. Ошибка источника приходит и с кодом 200 — в новом виде
 //   {"Err":{"message":"..."}} и в устаревшем {"Response":"Error","Message":"..."}:
 // обе превращаются в ECurrencyRateLoadError с текстом источника.
@@ -147,6 +168,11 @@ begin
   begin
     J.Free;
     raise ECurrencyRateLoadError.CreateFmt(SAPIError, [aMessage]);
+  end;
+  if not HasPriceData(TJSONObject(J)) then
+  begin
+    J.Free;
+    raise ECurrencyRateLoadError.Create(SNoPrices);
   end;
   Result:=TJSONObject(J);
 end;

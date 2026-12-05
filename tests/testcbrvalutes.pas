@@ -72,6 +72,8 @@ type
     procedure TestNoValuteField;
     procedure TestValuteNotAnObject;
     procedure TestNoKnownValutes;
+    procedure TestEmptyValuteRecordRejected;
+    procedure TestValuteRecordWithoutValueRejected;
     procedure TestLoaderFailureMessageKeepsCause;
     procedure TestCheckRelevanceRetriesAndRecovers;
   end;
@@ -389,6 +391,19 @@ end;
 procedure TCBRValutesErrorsTestCase.TestNoKnownValutes;
 begin
   CheckBadBody('{"Valute":{"XXX":{"ID":"1","Nominal":1,"Value":2}}}');
+end;
+
+procedure TCBRValutesErrorsTestCase.TestEmptyValuteRecordRejected;
+begin
+  // Запись без Nominal и Value не считается данными: ответ непригоден, кэш цел.
+  CheckBadBody('{"Valute":{"USD":{}}}');
+end;
+
+procedure TCBRValutesErrorsTestCase.TestValuteRecordWithoutValueRejected;
+begin
+  // Нулевой Value — тоже не данные: иначе он перезаписал бы кэш нулём.
+  CheckBadBody('{"Valute":{"USD":{"ID":"R01235","NumCode":"840","CharCode":"USD",' +
+    '"Nominal":1,"Name":"x","Value":0,"Previous":79}}}');
 end;
 
 procedure TCBRValutesErrorsTestCase.TestLoaderFailureMessageKeepsCause;

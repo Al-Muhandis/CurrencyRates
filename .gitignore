@@ -2,6 +2,8 @@
 *.ini
 ~*
 *.zip
+# OPM catalog archive (see CurrencyRates.json) is release material, not a build artifact
+!CurrencyRates.zip
 *.dat
 *.csv
 # Lazarus compiler-generated binaries (safe to delete)

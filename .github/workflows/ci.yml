@@ -1,0 +1,135 @@
+name: CI
+
+# Builds the runtime package, the FPCUnit suite and the LCL example on every
+# push and pull request, then runs the tests; a failing test fails the run.
+# Once a month (and on manual dispatch) the live-api job asks the real
+# endpoints: cbr-xml-daily.ru always, CryptoCompare when the
+# CRYPTOCOMPARE_API_KEY secret is set.
+#
+# Versions are pinned: the runner images (ubuntu-24.04, windows-2025), the
+# Lazarus 4.0 / FPC 3.2.2 Windows installer URL and the action majors.
+# On Linux the apt packages of the pinned image are used as they are.
+#
+# FPC 3.2.2 speaks TLS only through OpenSSL 1.0.x/1.1.x, which the runner
+# images do not carry. The live-api job unpacks a Debian bullseye
+# libssl1.1 package into the workspace and points LD_LIBRARY_PATH at it,
+# leaving the system OpenSSL untouched. When Debian drops the file from
+# its pool, switch the URL to archive.debian.org.
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - main
+  schedule:
+    - cron: '0 6 1 * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    if: github.event_name != 'schedule'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - windows-2025
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Lazarus (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lazarus
+
+      - name: Cache Lazarus installer (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\lazarus-4.0-fpc-3.2.2-win64.exe
+          key: lazarus-4.0-fpc-3.2.2-win64
+
+      - name: Install Lazarus (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $Installer = Join-Path $env:RUNNER_TEMP 'lazarus-4.0-fpc-3.2.2-win64.exe'
+          if (-not (Test-Path $Installer)) {
+            Invoke-WebRequest -Uri 'https://download.lazarus-ide.org/Lazarus%20Windows%2064%20bits/Lazarus%204.0/lazarus-4.0-fpc-3.2.2-win64.exe' -OutFile $Installer
+          }
+          Start-Process -FilePath $Installer -ArgumentList '/SP-', '/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES' -Wait
+          "C:\Lazarus" >> $env:GITHUB_PATH
+          "C:\Lazarus\fpc\3.2.2\bin\x86_64-win64" >> $env:GITHUB_PATH
+
+      - name: Build package, tests and example
+        run: |
+          lazbuild currencyrates_rt.lpk
+          lazbuild tests/CurrencyRatesTests.lpi
+          lazbuild example/CryptoCompareExample.lpi
+
+      - name: Run tests
+        shell: bash
+        run: |
+          cd tests
+          if [ "${{ runner.os }}" = "Windows" ]; then EXE=./CurrencyRatesTests.exe; else EXE=./CurrencyRatesTests; fi
+          "$EXE" -a --format=plain 2>&1 | tee test-output.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Upload test output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-output-${{ matrix.os }}
+          retention-days: 5
+          path: tests/test-output.log
+
+  live-api:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Lazarus
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lazarus
+
+      - name: Fetch OpenSSL 1.1
+        run: |
+          mkdir -p "$RUNNER_TEMP/cr_ssl"
+          curl -sS -fL -o "$RUNNER_TEMP/libssl1.1.deb" \
+            'https://deb.debian.org/debian/pool/main/o/openssl/libssl1.1_1.1.1w-0+deb11u1_amd64.deb'
+          dpkg-deb -x "$RUNNER_TEMP/libssl1.1.deb" "$RUNNER_TEMP/cr_ssl"
+
+      - name: Build tests
+        run: lazbuild tests/CurrencyRatesTests.lpi
+
+      - name: Run live tests
+        env:
+          CURRENCYRATES_LIVE: '1'
+          CRYPTOCOMPARE_API_KEY: ${{ secrets.CRYPTOCOMPARE_API_KEY }}
+          LD_LIBRARY_PATH: ${{ runner.temp }}/cr_ssl/usr/lib/x86_64-linux-gnu
+        run: |
+          cd tests
+          ./CurrencyRatesTests -a --format=plain 2>&1 | tee live-output.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Upload live test output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: live-output
+          retention-days: 5
+          path: tests/live-output.log

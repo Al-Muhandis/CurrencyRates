@@ -61,7 +61,7 @@ jobs:
 
       - name: Cache Lazarus installer (Windows)
         if: runner.os == 'Windows'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}\lazarus-4.0-fpc-3.2.2-win64.exe
           key: lazarus-4.0-fpc-3.2.2-win64
